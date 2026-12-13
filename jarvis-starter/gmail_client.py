@@ -1,7 +1,6 @@
 """
-Read-only Gmail access. Scope is gmail.readonly on purpose -- this app
-can never send or delete anything, matching the safety-net principle
-from the original design.
+Google sign-in, Gmail and Calendar access. The scopes below let the app
+read and send email, move email to the Trash, and manage calendar events.
 """
 import os
 import base64

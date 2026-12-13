@@ -3,7 +3,7 @@ from dotenv import load_dotenv
 load_dotenv()
 
 from fastapi import FastAPI, Request
-from fastapi.responses import RedirectResponse, JSONResponse, FileResponse
+from fastapi.responses import RedirectResponse, JSONResponse, FileResponse, HTMLResponse
 from fastapi.middleware.cors import CORSMiddleware
 from supabase import create_client
 from apscheduler.schedulers.background import BackgroundScheduler
@@ -11,6 +11,11 @@ from apscheduler.schedulers.background import BackgroundScheduler
 from gmail_client import build_flow, get_gmail_service, get_calendar_service, fetch_recent_messages
 from classifier import classify
 from datetime import datetime, timedelta
+import asyncio
+import hashlib
+import hmac
+import html
+import urllib.parse
 import base64
 import email.utils
 from email.mime.text import MIMEText
@@ -27,9 +32,91 @@ app.add_middleware(
 supabase = create_client(os.environ["SUPABASE_URL"], os.environ["SUPABASE_KEY"])
 
 
+# ---------------------------------------------------------------------------
+# Password gate. Every page and action needs the site password, which lives in
+# the SITE_PASSWORD variable on Railway (never in this repo). Until SITE_PASSWORD
+# is set, the site stays open (as it always was) and the page shows a red warning.
+# ---------------------------------------------------------------------------
+SITE_PASSWORD = os.environ.get("SITE_PASSWORD", "")
+SESSION_COOKIE = "batcave_session"
+OPEN_PATHS = {"/login", "/logout"}
+
+
+def _session_value() -> str:
+    """The cookie value a logged-in browser holds. Changing SITE_PASSWORD logs every browser out."""
+    return hmac.new(SITE_PASSWORD.encode(), b"batcave-session-v1", hashlib.sha256).hexdigest()
+
+
+def _is_logged_in(request: Request) -> bool:
+    if not SITE_PASSWORD:
+        return True  # no password set up yet: leave the site open
+    cookie = request.cookies.get(SESSION_COOKIE, "")
+    return hmac.compare_digest(cookie, _session_value())
+
+
+@app.middleware("http")
+async def require_password(request: Request, call_next):
+    if request.url.path in OPEN_PATHS or _is_logged_in(request):
+        return await call_next(request)
+    # the page itself sends people to the login screen; behind-the-scenes calls just get "not allowed"
+    if request.method == "GET" and "text/html" in request.headers.get("accept", ""):
+        return RedirectResponse("/login", status_code=303)
+    return JSONResponse({"error": "login required"}, status_code=401)
+
+
+def _login_page(message: str = "") -> HTMLResponse:
+    note = f'<p class="note">{html.escape(message)}</p>' if message else ""
+    return HTMLResponse(f"""<!DOCTYPE html>
+<html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The Batcave</title>
+<style>
+  body {{ background:#000; color:#fff; font-family:system-ui,sans-serif; display:flex; min-height:100vh;
+         align-items:center; justify-content:center; margin:0; }}
+  form {{ background:#111; border:1px solid #b026ff; border-radius:12px; padding:32px; width:min(320px,85vw); }}
+  h1 {{ margin:0 0 20px; font-size:22px; color:#b026ff; }}
+  input {{ width:100%; box-sizing:border-box; padding:10px; border-radius:8px; border:1px solid #444;
+          background:#000; color:#fff; font-size:16px; margin-bottom:14px; }}
+  button {{ width:100%; padding:10px; border:0; border-radius:8px; background:#b026ff; color:#fff;
+           font-size:16px; cursor:pointer; }}
+  .note {{ color:#ff8080; font-size:14px; margin:0 0 14px; }}
+</style></head>
+<body><form method="post" action="/login">
+  <h1>The Batcave</h1>{note}
+  <input type="password" name="password" placeholder="Password" autofocus autocomplete="current-password">
+  <button type="submit">Enter</button>
+</form></body></html>""")
+
+
+@app.get("/login")
+def login_form():
+    if not SITE_PASSWORD:
+        return RedirectResponse("/", status_code=303)
+    return _login_page()
+
+
+@app.post("/login")
+async def login_submit(request: Request):
+    form = urllib.parse.parse_qs((await request.body()).decode())
+    password = form.get("password", [""])[0]
+    if not SITE_PASSWORD or not hmac.compare_digest(password.encode(), SITE_PASSWORD.encode()):
+        await asyncio.sleep(1)  # slows down anyone trying to guess
+        return _login_page("Wrong password.")
+    response = RedirectResponse("/", status_code=303)
+    response.set_cookie(SESSION_COOKIE, _session_value(), max_age=60 * 60 * 24 * 365,
+                        httponly=True, secure=True, samesite="lax")
+    return response
+
+
+@app.get("/logout")
+def logout():
+    response = RedirectResponse("/login", status_code=303)
+    response.delete_cookie(SESSION_COOKIE)
+    return response
+
+
 @app.get("/")
 def serve_dashboard():
-        return FileResponse("dashboard-20.html")
+    return FileResponse("dashboard.html")
 
 
 def save_credentials(creds: dict):
@@ -164,31 +251,87 @@ def _calendar_done_ids():
         return set()
 
 
+# What the last sync did, so the site can say why it failed. Resets when Railway restarts.
+last_sync = {"time": None, "ok": None, "message": "No sync has run since the server started."}
+
+
+def _friendly_error(e: Exception) -> str:
+    """Turns a raw error into something Barak can act on."""
+    text = str(e)
+    low = text.lower()
+    if "credit balance" in low:
+        return "Out of Anthropic API credit. Add credit at console.anthropic.com (Plans & Billing), in the same organization as the API key."
+    if "invalid x-api-key" in low or "authentication_error" in low:
+        return "The Anthropic API key in Railway is wrong or was deleted. Make a new key and update ANTHROPIC_API_KEY in Railway."
+    if "invalid_grant" in low or "token has been expired or revoked" in low or "refresherror" in type(e).__name__.lower():
+        return "Google sign-in expired. Visit /auth/start on this site to sign in again."
+    if "rate_limit" in low or "overloaded" in low:
+        return "Anthropic was busy. The next sync will try again."
+    return f"Unexpected error: {text[:200]}"
+
+
+@app.get("/sync/status")
+def sync_status():
+    return {**last_sync, "password_set": bool(SITE_PASSWORD)}
+
+
+def _unclassified(email: dict) -> dict:
+    """Used when the AI can't be reached: the email is still saved, and the next sync tries again."""
+    return {
+        "category": "other", "summary": None, "full_summary": None,
+        "action_needed": None, "due_date": None, "due_time": None,
+        "needs_reply": False, "source": "unclassified", "confidence": None,
+    }
+
+
 @app.post("/sync")
 def sync():
-    """Pulls recent emails, classifies each, and upserts into Supabase.
+    """Pulls recent emails, classifies the ones not seen before, and saves them to Supabase.
+    Emails already classified are skipped, so each email costs one AI call, once.
+    If the AI fails, the email is saved anyway (category "other") and retried on the next sync.
     Action items found in emails are saved as SUGGESTED tasks (approved = false).
     They only become real tasks (and Calendar events) when you approve them on the Tasks page."""
+    def finish(ok, message, status_code=200, **extra):
+        last_sync.update(time=datetime.now().isoformat(timespec="seconds"), ok=ok, message=message)
+        body = {"ok": ok, "message": message, **extra}
+        return body if status_code == 200 else JSONResponse(body, status_code=status_code)
+
     creds = load_credentials()
     if not creds:
-        return JSONResponse({"error": "not authenticated, visit /auth/start first"}, status_code=401)
+        return finish(False, "Not signed in to Google. Visit /auth/start on this site.", 401)
 
-    service = get_gmail_service(creds)
-    messages = fetch_recent_messages(service)
+    try:
+        service = get_gmail_service(creds)
+        messages = fetch_recent_messages(service)
+    except Exception as e:
+        print(f"Sync failed reading Gmail: {e}")
+        return finish(False, _friendly_error(e), 502)
 
-    # emails you've cleared from the dashboard are skipped entirely
-    archived_ids = {r["id"] for r in supabase.table("emails").select("id").eq("archived", True).execute().data}
+    # Look up which of these emails are already saved, so we don't pay to classify them again.
+    ids = [m["id"] for m in messages]
+    known = {}
+    if ids:
+        rows = supabase.table("emails").select("id, archived, source").in_("id", ids).execute().data
+        known = {r["id"]: r for r in rows}
 
     results = []
+    skipped = 0
+    ai_error = None  # once the AI fails (no credit, bad key), stop calling it for the rest of this sync
     for email in messages:
-        if email["id"] in archived_ids:
+        existing = known.get(email["id"])
+        if existing and (existing.get("archived") or existing.get("source") != "unclassified"):
+            skipped += 1
             continue
 
-        try:
-            result = classify(email)
-        except Exception as e:
-            print(f"Skipping email {email['id']} ({email['subject']}) — classification error: {e}")
-            continue
+        if ai_error:
+            result = _unclassified(email)
+        else:
+            try:
+                result = classify(email)
+            except Exception as e:
+                print(f"Classification error on email {email['id']}: {e}")
+                ai_error = e
+                result = _unclassified(email)
 
         row = {
             "id": email["id"],
@@ -228,7 +371,11 @@ def sync():
 
         results.append(row)
 
-    return {"synced": len(results), "emails": results}
+    saved = len(results)
+    if ai_error:
+        return finish(False, _friendly_error(ai_error) + f" ({saved} emails saved without summaries.)",
+                      synced=saved, skipped=skipped)
+    return finish(True, f"{saved} new emails, {skipped} already saved.", synced=saved, skipped=skipped)
 
 
 @app.post("/calendar/event")
