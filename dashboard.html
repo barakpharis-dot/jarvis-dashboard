@@ -2352,10 +2352,16 @@
       syncNote.textContent = '';
       try {
         const res = await fetch(API_BASE + '/sync', { method: 'POST' });
-        if (!res.ok) throw new Error('sync failed');
-        const data = await res.json();
+        if (res.status === 401 && !(await res.clone().json().catch(() => ({}))).message) {
+          window.location.href = '/login';  // logged out: go back to the password screen
+          return;
+        }
+        const data = await res.json().catch(() => ({}));
         const now = new Date();
-        syncNote.textContent = `Last synced at ${now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} · ${data.synced || 0} emails processed`;
+        const at = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+        syncNote.textContent = data.ok
+          ? `Last synced at ${at} · ${data.message}`
+          : `Sync problem at ${at}: ${data.message || 'the server did not answer.'}`;
         // refresh everything on screen with the newly synced data, without a jarring full page reload
         await Promise.all([
           loadLiveEmails(),
@@ -2371,6 +2377,22 @@
         syncNowBtn.textContent = 'Sync now';
       }
     });
+
+    // on page load, show a problem from the last automatic sync, if there was one
+    fetch(API_BASE + '/sync/status')
+      .then(r => r.ok ? r.json() : null)
+      .then(s => {
+        if (s && s.password_set === false) {
+          const bar = document.createElement('div');
+          bar.textContent = 'No site password yet. Anyone with this link can see this page. Add SITE_PASSWORD in Railway → Variables.';
+          bar.style.cssText = 'background:#c00;color:#fff;padding:10px;text-align:center;font-weight:600;position:sticky;top:0;z-index:9999;';
+          document.body.prepend(bar);
+        }
+        if (s && s.ok === false && !syncNote.textContent) {
+          syncNote.textContent = `Last automatic sync had a problem: ${s.message}`;
+        }
+      })
+      .catch(() => {});
   }
 </script>
 
