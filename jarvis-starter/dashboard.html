@@ -7,6 +7,7 @@
 </script>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
+<link rel="icon" type="image/svg+xml" href='data:image/svg+xml,%3Csvg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"%3E%3Crect width="64" height="64" rx="14" fill="%23000"/%3E%3Cpath d="M4 56 L23 18 L32 30 L41 12 L60 56 Z" fill="%23C265FF"/%3E%3Cpath d="M23 56 V47 A9 9 0 0 1 41 47 V56 Z" fill="%23000"/%3E%3Ccircle cx="51" cy="13" r="7" fill="%23C265FF"/%3E%3Ccircle cx="54.5" cy="10.5" r="6" fill="%23000"/%3E%3C/svg%3E'>
 <title>The Batcave — personal ops deck</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -2382,12 +2383,6 @@
     fetch(API_BASE + '/sync/status')
       .then(r => r.ok ? r.json() : null)
       .then(s => {
-        if (s && s.password_set === false) {
-          const bar = document.createElement('div');
-          bar.textContent = 'No site password yet. Anyone with this link can see this page. Add SITE_PASSWORD in Railway → Variables.';
-          bar.style.cssText = 'background:#c00;color:#fff;padding:10px;text-align:center;font-weight:600;position:sticky;top:0;z-index:9999;';
-          document.body.prepend(bar);
-        }
         if (s && s.ok === false && !syncNote.textContent) {
           syncNote.textContent = `Last automatic sync had a problem: ${s.message}`;
         }
