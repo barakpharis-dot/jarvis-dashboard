@@ -61,7 +61,9 @@
     font-family:'JetBrains Mono', monospace;font-weight:700;font-size:13px;
     color:var(--teal);padding:14px 14px 14px 0;flex-shrink:0;
     text-decoration:none;
+    display:inline-flex;align-items:center;gap:8px;
   }
+  .brand-logo{width:20px;height:20px;color:var(--teal);filter:drop-shadow(0 0 6px rgba(194,101,255,0.6));flex-shrink:0;}
   .nav-link{
     font-family:'JetBrains Mono', monospace;font-size:12px;
     color:var(--text-dim);text-decoration:none;white-space:nowrap;
@@ -130,7 +132,9 @@
     font-size:44px;
     margin:0 0 8px;
     letter-spacing:-0.01em;
+    display:flex;align-items:center;gap:14px;
   }
+  .title-logo{width:56px;height:56px;color:var(--teal);filter:drop-shadow(0 0 14px rgba(194,101,255,0.55));flex-shrink:0;}
   .subtitle{
     color:var(--text-dim);
     font-size:16px;
@@ -645,15 +649,25 @@
   }
 
   @media (max-width:560px){
-    h1.title{font-size:32px;}
+    h1.title{font-size:32px;gap:10px;}
+    .title-logo{width:40px;height:40px;}
   }
 </style>
 </head>
 <body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <mask id="bc-moon"><rect width="64" height="64" fill="#fff"/><circle cx="54.5" cy="10.5" r="6" fill="#000"/></mask>
+  </defs>
+  <symbol id="bc-logo" viewBox="0 0 64 64">
+    <path fill="currentColor" fill-rule="evenodd" d="M4 56 L23 18 L32 30 L41 12 L60 56 Z M23 56 V47 A9 9 0 0 1 41 47 V56 Z"/>
+    <circle fill="currentColor" cx="51" cy="13" r="7" mask="url(#bc-moon)"/>
+  </symbol>
+</svg>
 
 <nav class="topnav">
   <div class="topnav-inner">
-    <a class="topnav-brand" href="#top">The Batcave</a>
+    <a class="topnav-brand" href="#top"><svg class="brand-logo" aria-hidden="true"><use href="#bc-logo"/></svg>The Batcave</a>
     <a class="nav-link" href="#top">overview</a>
     <a class="nav-link" href="#inbox">inbox</a>
     <a class="nav-link" href="#parentsquare">parent square</a>
@@ -673,7 +687,7 @@
       <button type="button" id="syncNowBtn" class="sync-now-btn">Sync now</button>
     </div>
     <p class="sync-note" id="syncNote"></p>
-    <h1 class="title">The Batcave</h1>
+    <h1 class="title"><svg class="title-logo" aria-hidden="true"><use href="#bc-logo"/></svg>The Batcave</h1>
     <p class="subtitle">A personal ops dashboard: it reads your inbox, sorts what matters, and turns commitments buried in email into tasks with due dates — cheap rules for the obvious stuff, an AI model for anything ambiguous.</p>
     <div class="pipeline mono">
       <div class="pnode active">Gmail</div>
